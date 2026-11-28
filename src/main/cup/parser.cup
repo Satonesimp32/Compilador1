@@ -1,18 +1,28 @@
 package com.compiler;
-import com.compiler.TablaSimbolos;
-import com.compiler.Simbolo;
+import java.util.*;
 import java_cup.runtime.*;
 
-// 1. ACTION CODE: Variables visibles directamente en las reglas (sin usar 'parser.')
-action code {:
-    public TablaSimbolos tablaGlobal = new TablaSimbolos(null);
-    public TablaSimbolos ambitoActual = tablaGlobal;
-:}
-
-// 2. PARSER CODE: Expone la tabla hacia AppTabla
+// El parser ya NO llena la tabla de símbolos: construye el AST (Ast.java) y,
+// al terminar de parsear, ejecuta el AnalizadorSemantico, que construye la
+// tabla de símbolos y verifica los tipos.
 parser code {:
+    public Ast.Programa raiz;
+    public AnalizadorSemantico analizador;
+
+    /** Misma firma que antes: AppTabla sigue funcionando sin cambios. */
     public TablaSimbolos getTablaGlobal() {
-        return action_obj.tablaGlobal;
+        return (analizador != null) ? analizador.getTablaGlobal() : null;
+    }
+
+    /** Token donde falló el análisis sintáctico (lo usa la interfaz gráfica para dar la línea). */
+    public Symbol tokenError;
+
+    @Override
+    public void syntax_error(Symbol s) { tokenError = s; }
+
+    /** Errores semánticos ordenados por línea (lista vacía si todo está bien). */
+    public List<String> getErrores() {
+        return (analizador != null) ? analizador.getErrores() : new ArrayList<String>();
     }
 :}
 
@@ -21,7 +31,7 @@ terminal FN, IF, LET, VAR, RECORD, THEN, ELIF, ELSE, END;
 terminal WHILE, DO, FOR, IN, RETURN, PRINT, AND, OR, NOT;
 terminal ASIG, RANGO, LPAR, RPAR, LCOR, RCOR, LKEY, RKEY, COMMA, COLON, DOT;
 
-// Tipos de datos
+// Tipos de datos y literales
 terminal String  TIPO, CADENA;
 terminal String  IDENTIFICADOR;
 terminal Integer ENTERO;
@@ -34,20 +44,23 @@ terminal String ADD_SUB;
 terminal String MUL_DIV;
 terminal UMINUS;
 
-// 3. NO TERMINALES
-non terminal program, declaration_list, declaration;
-non terminal func_decl, param_list_opt, param_list, param;
+// No terminales (ahora tipados: cada uno devuelve un nodo del AST)
+non terminal Ast.Programa program;
+non terminal List<Ast.Nodo> declaration_list;
+non terminal Ast.Nodo declaration, func_decl, record_decl;
+non terminal Ast.VarDecl var_decl;
+non terminal List<Ast.Param> param_list_opt, param_list, field_decl_list;
+non terminal Ast.Param param, field_decl;
 non terminal String type_opt, type, let_or_var;
-non terminal var_decl, asig_expr_opt;
-non terminal record_decl, field_decl_list, field_decl;
-non terminal block, statement_list, statement;
-non terminal assignment, lvalue, lvalue_tail_list, lvalue_tail;
-non terminal if_stmt, elif_list, else_opt;
-non terminal while_stmt, for_stmt, return_stmt, print_stmt, expr_stmt;
-non terminal array_literal, arg_list_opt, arg_list;
-non terminal expr, primary;
+non terminal Ast.Expr asig_expr_opt;
+non terminal List<Ast.Stmt> block, statement_list, else_opt;
+non terminal Ast.Stmt statement, assignment, if_stmt, while_stmt, for_stmt;
+non terminal Ast.Stmt return_stmt, print_stmt, expr_stmt;
+non terminal List<Ast.Rama> elif_list;
+non terminal Ast.Expr lvalue, expr, primary, array_literal;
+non terminal List<Ast.Expr> arg_list_opt, arg_list;
 
-// 4. PRECEDENCIA Y ASOCIATIVIDAD
+// Precedencia y asociatividad
 precedence left OR;
 precedence left AND;
 precedence right NOT;
@@ -56,168 +69,132 @@ precedence left ADD_SUB;
 precedence left MUL_DIV;
 precedence right UMINUS;
 
-// 5. REGLAS GRAMATICALES
-program ::= declaration_list ;
-
-declaration_list ::= declaration_list declaration
-                   | /* vacio */ ;
-
-declaration ::= func_decl | var_decl | record_decl ;
-
-// Captura de Funciones
-func_decl ::= FN IDENTIFICADOR:id LPAR param_list_opt RPAR type_opt:t
+// ---------------------------------------------------------------- Reglas
+program ::= declaration_list:dl
     {:
-        String tipoRetorno = (t != null) ? t.toString() : "void";
-        Simbolo sym = new Simbolo("fn", id.toString(), tipoRetorno);
-        sym.setScopeInterno(new TablaSimbolos(ambitoActual));
-        try { ambitoActual.define(sym); } catch(Exception e) { /* ignorar duplicados en el parseo visual */ }
+        parser.raiz = new Ast.Programa(1, dl);
+        parser.analizador = new AnalizadorSemantico();
+        parser.analizador.analizar(parser.raiz);
+        RESULT = parser.raiz;
+    :} ;
 
-        // Entramos al bloque interno de la función
-        ambitoActual = sym.getScopeInterno();
-    :}
-    block END
-    {:
-        // Salimos del bloque
-        ambitoActual = ambitoActual.getPadre();
-    :}
-    ;
+declaration_list ::= declaration_list:l declaration:d {: l.add(d); RESULT = l; :}
+                   | /* vacio */ {: RESULT = new ArrayList<Ast.Nodo>(); :} ;
 
-param_list_opt ::= param_list
-                 | /* vacio */ ;
+declaration ::= func_decl:f   {: RESULT = f; :}
+              | var_decl:v    {: RESULT = v; :}
+              | record_decl:r {: RESULT = r; :} ;
 
-param_list ::= param_list COMMA param
-             | param ;
+// ---- Funciones
+func_decl ::= FN IDENTIFICADOR:id LPAR param_list_opt:ps RPAR type_opt:t block:b END
+    {: RESULT = new Ast.FuncDecl(idleft, id, ps, t, b); :} ;
 
-// Captura de Parámetros
-param ::= IDENTIFICADOR:id COLON type:t
-    {:
-        Simbolo sym = new Simbolo("param", id.toString(), t.toString());
-        try { ambitoActual.define(sym); } catch(Exception e) {}
-    :}
-    ;
+param_list_opt ::= param_list:p {: RESULT = p; :}
+                 | /* vacio */ {: RESULT = new ArrayList<Ast.Param>(); :} ;
+
+param_list ::= param_list:l COMMA param:p {: l.add(p); RESULT = l; :}
+             | param:p {: List<Ast.Param> l = new ArrayList<Ast.Param>(); l.add(p); RESULT = l; :} ;
+
+param ::= IDENTIFICADOR:id COLON type:t {: RESULT = new Ast.Param(idleft, id, t); :} ;
 
 type_opt ::= COLON type:t {: RESULT = t; :}
-           | /* vacio */ {: RESULT = "void"; :} ;
+           | /* vacio */  {: RESULT = "void"; :} ;
 
-// Captura de let y var
-var_decl ::= let_or_var:lv IDENTIFICADOR:id COLON type:t asig_expr_opt
-    {:
-        Simbolo sym = new Simbolo(lv.toString(), id.toString(), t.toString());
-        try { ambitoActual.define(sym); } catch(Exception e) {}
-    :}
-    ;
+// ---- let / var
+var_decl ::= let_or_var:lv IDENTIFICADOR:id COLON type:t asig_expr_opt:e
+    {: RESULT = new Ast.VarDecl(idleft, lv.equals("let"), id, t, e); :} ;
 
 let_or_var ::= LET {: RESULT = "let"; :}
              | VAR {: RESULT = "var"; :} ;
 
-asig_expr_opt ::= ASIG expr
-                | /* vacio */ ;
+asig_expr_opt ::= ASIG expr:e {: RESULT = e; :}
+                | /* vacio */ {: RESULT = null; :} ;
 
-// Captura de Records
-record_decl ::= RECORD IDENTIFICADOR:id
+// ---- Records
+record_decl ::= RECORD IDENTIFICADOR:id field_decl_list:fs END
+    {: RESULT = new Ast.RecordDecl(idleft, id, fs); :} ;
+
+field_decl_list ::= field_decl_list:l field_decl:f {: l.add(f); RESULT = l; :}
+                  | /* vacio */ {: RESULT = new ArrayList<Ast.Param>(); :} ;
+
+field_decl ::= IDENTIFICADOR:id COLON type:t {: RESULT = new Ast.Param(idleft, id, t); :} ;
+
+// ---- Tipos (ej: [5]int)
+type ::= TIPO:t                       {: RESULT = (t != null) ? t.toString() : "unknown"; :}
+       | LCOR ENTERO:n RCOR type:t    {: RESULT = "[" + n + "]" + t; :}
+       | IDENTIFICADOR:id             {: RESULT = (id != null) ? id.toString() : "unknown"; :} ;
+
+// ---- Sentencias
+block ::= statement_list:l {: RESULT = l; :} ;
+
+statement_list ::= statement_list:l statement:s {: l.add(s); RESULT = l; :}
+                 | /* vacio */ {: RESULT = new ArrayList<Ast.Stmt>(); :} ;
+
+statement ::= var_decl:s    {: RESULT = s; :}
+            | assignment:s  {: RESULT = s; :}
+            | if_stmt:s     {: RESULT = s; :}
+            | while_stmt:s  {: RESULT = s; :}
+            | for_stmt:s    {: RESULT = s; :}
+            | return_stmt:s {: RESULT = s; :}
+            | print_stmt:s  {: RESULT = s; :}
+            | expr_stmt:s   {: RESULT = s; :} ;
+
+assignment ::= lvalue:l ASIG:a expr:e {: RESULT = new Ast.Asignacion(aleft, l, e); :} ;
+
+// lvalue ahora es recursivo por la izquierda para armar la cadena a[i].campo
+lvalue ::= IDENTIFICADOR:id              {: RESULT = new Ast.Ident(idleft, id); :}
+         | lvalue:b LCOR expr:i RCOR     {: RESULT = new Ast.Indice(bleft, b, i); :}
+         | lvalue:b DOT IDENTIFICADOR:id {: RESULT = new Ast.Campo(bleft, b, id); :} ;
+
+if_stmt ::= IF:i expr:c THEN block:b elif_list:el else_opt:eo END
     {:
-        Simbolo sym = new Simbolo("record", id.toString(), "record");
-        sym.setScopeInterno(new TablaSimbolos(ambitoActual));
-        try { ambitoActual.define(sym); } catch(Exception e) {}
+        List<Ast.Rama> ramas = new ArrayList<Ast.Rama>();
+        ramas.add(new Ast.Rama(c, b));
+        ramas.addAll(el);
+        RESULT = new Ast.If(ileft, ramas, eo);
+    :} ;
 
-        // Entramos al bloque interno del record
-        ambitoActual = sym.getScopeInterno();
-    :}
-    field_decl_list END
-    {:
-        // Salimos del bloque
-        ambitoActual = ambitoActual.getPadre();
-    :}
-    ;
+elif_list ::= elif_list:l ELIF expr:c THEN block:b {: l.add(new Ast.Rama(c, b)); RESULT = l; :}
+            | /* vacio */ {: RESULT = new ArrayList<Ast.Rama>(); :} ;
 
-field_decl_list ::= field_decl_list field_decl
-                  | /* vacio */ ;
+else_opt ::= ELSE block:b {: RESULT = b; :}
+           | /* vacio */  {: RESULT = null; :} ;
 
-// Captura de los campos de un Record (actúan como variables internas)
-field_decl ::= IDENTIFICADOR:id COLON type:t
-    {:
-        Simbolo sym = new Simbolo("let", id.toString(), t.toString());
-        try { ambitoActual.define(sym); } catch(Exception e) {}
-    :}
-    ;
+while_stmt ::= WHILE:w expr:c DO block:b END {: RESULT = new Ast.While(wleft, c, b); :} ;
 
-// Parseo de los tipos compuestos (ej: [5]int)
-type ::= TIPO:t {: RESULT = (t != null) ? t.toString() : "unknown"; :}
-       | LCOR ENTERO:n RCOR type:t {: RESULT = "[" + n + "]" + t; :}
-       | IDENTIFICADOR:id {: RESULT = (id != null) ? id.toString() : "unknown"; :} ;
+for_stmt ::= FOR:f IDENTIFICADOR:id IN expr:a RANGO expr:b DO block:c END
+    {: RESULT = new Ast.For(fleft, id, a, b, c); :} ;
 
-block ::= statement_list ;
+return_stmt ::= RETURN:r expr:e {: RESULT = new Ast.Return(rleft, e); :}
+              | RETURN:r        {: RESULT = new Ast.Return(rleft, null); :} ;
 
-statement_list ::= statement_list statement
-                 | /* vacio */ ;
+print_stmt ::= PRINT:p LPAR expr:e RPAR {: RESULT = new Ast.Print(pleft, e); :} ;
 
-statement ::= var_decl
-            | assignment
-            | if_stmt
-            | while_stmt
-            | for_stmt
-            | return_stmt
-            | print_stmt
-            | expr_stmt ;
+expr_stmt ::= expr:e {: RESULT = new Ast.ExprStmt(eleft, e); :} ;
 
-assignment ::= lvalue ASIG expr ;
+// ---- Expresiones
+expr ::= expr:a OR:o expr:b          {: RESULT = new Ast.Bin(oleft, "or", a, b); :}
+       | expr:a AND:o expr:b         {: RESULT = new Ast.Bin(oleft, "and", a, b); :}
+       | NOT:n expr:e                {: RESULT = new Ast.Un(nleft, "not", e); :}
+       | expr:a CMP:op expr:b        {: RESULT = new Ast.Bin(opleft, op, a, b); :}
+       | expr:a ADD_SUB:op expr:b    {: RESULT = new Ast.Bin(opleft, op, a, b); :}
+       | expr:a MUL_DIV:op expr:b    {: RESULT = new Ast.Bin(opleft, op, a, b); :}
+       | ADD_SUB:op expr:e           {: RESULT = new Ast.Un(opleft, op, e); :} %prec UMINUS
+       | primary:p                   {: RESULT = p; :} ;
 
-lvalue ::= IDENTIFICADOR lvalue_tail_list ;
+primary ::= ENTERO:n      {: RESULT = new Ast.Lit(nleft, "int", n); :}
+          | FLOTANTE:f    {: RESULT = new Ast.Lit(fleft, "float", f); :}
+          | CADENA:s      {: RESULT = new Ast.Lit(sleft, "string", s); :}
+          | BOOLEANO:b    {: RESULT = new Ast.Lit(bleft, "bool", b); :}
+          | lvalue:l      {: RESULT = l; :}
+          | IDENTIFICADOR:id LPAR arg_list_opt:a RPAR {: RESULT = new Ast.Llamada(idleft, id, a); :}
+          | array_literal:al {: RESULT = al; :}
+          | LPAR expr:e RPAR {: RESULT = e; :} ;
 
-lvalue_tail_list ::= lvalue_tail_list lvalue_tail
-                   | /* vacio */ ;
+array_literal ::= LCOR:l arg_list_opt:a RCOR {: RESULT = new Ast.ArrayLit(lleft, a); :} ;
 
-lvalue_tail ::= LCOR expr RCOR
-              | DOT IDENTIFICADOR ;
+arg_list_opt ::= arg_list:l {: RESULT = l; :}
+               | /* vacio */ {: RESULT = new ArrayList<Ast.Expr>(); :} ;
 
-if_stmt ::= IF expr THEN block elif_list else_opt END ;
-
-elif_list ::= elif_list ELIF expr THEN block
-            | /* vacio */ ;
-
-else_opt ::= ELSE block
-           | /* vacio */ ;
-
-while_stmt ::= WHILE expr DO block END ;
-
-for_stmt ::= FOR IDENTIFICADOR:id IN expr RANGO expr
-    {:
-        // Captura la variable temporal "i" iteradora del ciclo for
-        Simbolo sym = new Simbolo("let", id.toString(), "int");
-        try { ambitoActual.define(sym); } catch(Exception e) {}
-    :}
-    DO block END ;
-
-return_stmt ::= RETURN expr
-              | RETURN;
-
-print_stmt ::= PRINT LPAR expr RPAR ;
-
-expr_stmt ::= expr ;
-
-
-expr ::= expr OR expr
-       | expr AND expr
-       | NOT expr
-       | expr CMP expr
-       | expr ADD_SUB expr
-       | expr MUL_DIV expr
-       | ADD_SUB expr %prec UMINUS
-       | primary ;
-
-primary ::= ENTERO
-          | FLOTANTE
-          | CADENA
-          | BOOLEANO
-          | lvalue
-          | IDENTIFICADOR LPAR arg_list_opt RPAR
-          | array_literal
-          | LPAR expr RPAR ;
-
-array_literal ::= LCOR arg_list_opt RCOR ;
-
-arg_list_opt ::= arg_list
-               | /* vacio */ ;
-
-arg_list ::= arg_list COMMA expr
-           | expr ;
+arg_list ::= arg_list:l COMMA expr:e {: l.add(e); RESULT = l; :}
+           | expr:e {: List<Ast.Expr> l = new ArrayList<Ast.Expr>(); l.add(e); RESULT = l; :} ;

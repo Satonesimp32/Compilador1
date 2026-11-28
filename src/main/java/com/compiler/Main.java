@@ -3,13 +3,14 @@ package com.compiler;
 import java_cup.runtime.Symbol;
 import java.lang.reflect.Field;
 import java.io.FileReader;
+import java.util.List;
 
 public class Main {
     public static void main(String[] args) throws Exception {
         String archivo = args.length > 0 ? args[0] : "entrada.txt";
 
-        // Comentar y descomentar para desbichar
-        probarLexer(archivo);
+        // Comentar y descomentar para depurar
+        // probarLexer(archivo);
         probarParser(archivo);
     }
 
@@ -45,18 +46,45 @@ public class Main {
         return "DESCONOCIDO (" + id + ")";
     }
 
+    /** Léxico + sintáctico + semántico (tabla de símbolos y verificación de tipos). */
     public static void probarParser(String archivo) {
+        Lexer lexer = null;
         try (FileReader reader = new FileReader(archivo)) {
-            Lexer lexer = new Lexer(reader);
+            lexer = new Lexer(reader);
             Parser parser = new Parser(lexer);
 
-            parser.parse();
+            parser.parse();   // además construye el AST y ejecuta el AnalizadorSemantico
 
             for (String err : lexer.errores) {
                 System.err.println("[ERROR LÉXICO] " + err);
             }
+
+            List<String> errores = parser.getErrores();
+            for (String err : errores) {
+                System.err.println("[ERROR SEMÁNTICO] " + err.replaceFirst("^Error semántico ", ""));
+            }
+            if (errores.isEmpty() && lexer.errores.isEmpty()) {
+                System.out.println("Análisis semántico: sin errores.");
+            }
+
+            System.out.println("\n=== TABLA DE SÍMBOLOS ===");
+            imprimirTabla(parser.getTablaGlobal(), "");
         } catch (Exception e) {
             System.err.println("[ERROR SINTÁCTICO] " + e.getMessage());
+            if (lexer != null) {
+                for (String err : lexer.errores) {
+                    System.err.println("[ERROR LÉXICO] " + err);
+                }
+            }
+        }
+    }
+
+    private static void imprimirTabla(TablaSimbolos tabla, String sangria) {
+        for (Simbolo s : tabla.getSimbolos().values()) {
+            System.out.printf("%s%-7s %-12s %s%n", sangria, s.getTipo(), s.getNombre(), s.getTipoDato());
+            if (s.getScopeInterno() != null) {
+                imprimirTabla(s.getScopeInterno(), sangria + "    ");
+            }
         }
     }
 }

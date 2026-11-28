@@ -2,7 +2,7 @@ package com.compiler;
 
 import com.compiler.Ast.*;
 import java.util.*;
-
+// PEDRO IVAN VELAZQUEZ DIAZ Y SAMUEL TORRES ROSAS
 /**
  * Analizador semántico de Mote.
  *  1. Tabla de símbolos con ámbitos anidados (un ámbito por función, record y bloque).

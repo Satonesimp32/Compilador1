@@ -1,5 +1,5 @@
 package com.compiler;
-
+// PEDRO IVAN VELAZQUEZ DIAZ Y SAMUEL TORRES ROSAS
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;

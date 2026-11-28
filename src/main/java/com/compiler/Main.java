@@ -1,5 +1,5 @@
 package com.compiler;
-
+// PEDRO IVAN VELAZQUEZ DIAZ Y SAMUEL TORRES ROSAS
 import java_cup.runtime.Symbol;
 import java.lang.reflect.Field;
 import java.io.FileReader;

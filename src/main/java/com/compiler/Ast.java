@@ -1,5 +1,5 @@
 package com.compiler;
-
+// PEDRO IVAN VELAZQUEZ DIAZ Y SAMUEL TORRES ROSAS
 import java.util.List;
 
 /** Árbol de sintaxis abstracta (AST) de Mote. Lo construye el parser CUP. */
